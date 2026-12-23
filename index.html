@@ -108,7 +108,7 @@ function strip(){
 const say=t=>$('status').textContent=t;
 
 /* ---------- PeerJS 연결: 1번이 방장(별 모양 연결) ---------- */
-let peer=null,hostConn=null,lastHeard=0,lastTry=0,shared=null;
+let peer=null,hostConn=null,lastHeard=0,shared=null;
 const clients=new Map();   // 순서 번호 -> {conn,ar,seen}
 const hostId=()=>'sjw-videowall-'+roomNo;
 const send=(c,m)=>{if(c&&c.open)c.send(m)};
@@ -141,7 +141,6 @@ function join(){
         return;
       }
       const c=clients.get(pos);if(!c||c.conn!==conn)return;c.seen=Date.now();
-      if(m.type==='bye'){clients.delete(pos);broadcast();return}
       if(m.type==='ping')send(conn,{type:'pong',t0:m.t0,t1:Date.now()});
       else if(m.type==='ar'){c.ar=m.ar;broadcast()}
       else if(m.type==='change'){cfg={...cfg,...m.patch};broadcast();apply()}
@@ -152,7 +151,6 @@ function join(){
 }
 function connectHost(){
   if(!peer||peer.destroyed||!peer.open||isHost())return;
-  lastTry=Date.now();
   hostConn?.close();
   const c=hostConn=peer.connect(hostId(),{reliable:true});lastHeard=Date.now();
   c.on('open',()=>{lastHeard=Date.now();bestRtt=1e9;send(c,{type:'hello',pos:myPos,ar:ar(),id:peer.id});ping()});
@@ -161,8 +159,7 @@ function connectHost(){
     if(m.type==='state'){cfg=m.cfg;list=m.list;say(`방 ${roomNo} · ${list.length}대 연결됨`);apply()}
     else if(m.type==='pong'){const t=Date.now(),rtt=t-m.t0;if(rtt<bestRtt*1.3){bestRtt=Math.min(bestRtt,rtt);offset=m.t1-(m.t0+t)/2}}
     else if(m.type==='file')useFile(m);
-    else if(m.type==='taken'){say(`${myPos}번은 이미 쓰는 중이에요. 자리가 비면 자동으로 들어가요. 번호가 겹치면 바꿔서 입장해 주세요.`);hostConn=null;lastTry=Date.now();c.close()}
-    else if(m.type==='bye'){hostConn=null;c.close();say('1번이 다시 들어오길 기다리는 중…')}
+    else if(m.type==='taken'){const p=peer;joined=false;p.destroy();say(`${myPos}번이 아직 사용 중이에요. 10초 뒤 다시 시도할게요. 번호가 겹치면 바꿔서 입장해 주세요.`);setTimeout(()=>{if(p===peer)join()},10000)}
   });
   c.on('close',()=>{if(c===hostConn){hostConn=null;say('1번과 연결이 끊겼어요. 다시 연결하는 중…')}});
 }
@@ -170,25 +167,19 @@ const ping=()=>send(hostConn,{type:'ping',t0:Date.now()});
 setInterval(()=>{
   if(!joined||!peer||peer.destroyed)return;
   if(isHost()){let gone=false;for(const[k,c]of clients)if(Date.now()-c.seen>30000){c.conn.close();clients.delete(k);gone=true}if(gone)broadcast()}
-  else if(!hostConn){if(Date.now()-lastTry>3000)connectHost()}
-  else if(Date.now()-lastHeard>(hostConn.open?30000:8000))connectHost();
+  else if(!hostConn||Date.now()-lastHeard>(hostConn.open?30000:8000))connectHost();
   else ping();
 },1500);
-addEventListener('pagehide',()=>{
-  if(isHost())for(const c of clients.values())send(c.conn,{type:'bye'});else send(hostConn,{type:'bye'});
-  peer?.destroy();
-});
-addEventListener('pageshow',e=>{if(e.persisted&&joined)join()});
-$('leave').onclick=()=>{
-  for(const c of clients.values())send(c.conn,{type:'bye'});send(hostConn,{type:'bye'});
-  joined=false;setTimeout(()=>{peer?.destroy();peer=null},200);list=[];clients.clear();hostConn=null;strip();
-  try{localStorage.removeItem('wall')}catch(e){}
-  say('방에서 나왔어요. 다시 들어가려면 입장을 눌러 주세요.');
-};
 $('join').onsubmit=e=>{
   e.preventDefault();roomNo=String(+$('roomNo').value);myPos=+$('pos').value;joined=false;
   try{localStorage.setItem('wall',JSON.stringify([roomNo,myPos]))}catch(_){}
   join();
+};
+
+$('leave').onclick=()=>{
+  joined=false;peer?.destroy();peer=null;hostConn=null;list=[];clients.clear();strip();
+  try{localStorage.removeItem('wall')}catch(e){}
+  say('방에서 나왔어요. 다시 들어가려면 입장을 눌러 주세요.');
 };
 
 /* ---------- 조작 ---------- */
@@ -345,7 +336,7 @@ try{const q=new URLSearchParams(location.search),v=JSON.parse(localStorage.getIt
 $('roomNo').value=q.get('room')||v[0]||'';$('pos').value=q.get('pos')||v[1]||'';
 const c=JSON.parse(localStorage.getItem('wallCfg')||'null');if(c)cfg={...DEF,...c}}catch(e){}
 store('readonly',st=>{const r=st.get('last');r.onsuccess=()=>{if(r.result&&!media){shared=r.result;useFile(r.result,false)}}});
-if($('roomNo').value&&$('pos').value)$('join').requestSubmit();
+addEventListener('load',()=>setTimeout(()=>{if(!peer&&$('roomNo').value&&$('pos').value)$('join').requestSubmit()},500));
 apply();draw();
 </script>
 </body></html>
