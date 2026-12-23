@@ -34,6 +34,10 @@ canvas{width:100%;height:100%;display:block}
 #tap{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:#000c;border:1px solid #444;border-radius:99px;padding:8px 16px;font-size:14px;pointer-events:none}
 #stage.quiet{cursor:none}
 #stage.quiet #hud{display:none}
+html{scrollbar-width:none}
+*{scrollbar-width:none}
+::-webkit-scrollbar{display:none}
+body.live{overflow:hidden}
 footer{margin-top:28px;text-align:center;color:#66667a;font-size:13px}
 </style></head><body>
 <main>
@@ -68,7 +72,7 @@ footer{margin-top:28px;text-align:center;color:#66667a;font-size:13px}
 
 <script>
 const $=id=>document.getElementById(id);
-const MODES=[['text','전광판'],['auto','자동 순환'],['comet','혜성 릴레이'],['snake','네온 용'],['ripple','충격파'],['scan','레이저 스캔'],['beat','심장 박동'],['wave','네온 파도'],['star','별 질주'],['ball','튀는 공'],['media','사진·영상'],['test','번호 확인']];
+const MODES=[['text','전광판'],['club','★ 동아리 전용'],['auto','자동 순환'],['comet','혜성 릴레이'],['snake','네온 용'],['ripple','충격파'],['scan','레이저 스캔'],['beat','심장 박동'],['wave','네온 파도'],['star','별 질주'],['ball','튀는 공'],['media','사진·영상'],['test','번호 확인']];
 const DEF={rev:0,mode:'text',text:'★ WELCOME ★ 신재원의 비디오월',speed:4,hue:260,gap:40,live:false,liveAt:0,t0:0};
 let cfg={...DEF},list=[],offset=0,fine=0,bestRtt=1e9,joined=false,myPos=0,roomNo='';
 const ar=()=>Math.round(innerWidth/innerHeight*1000)/1000;
@@ -96,7 +100,7 @@ function apply(){
 }
 function show(live){
   if(live===!$('stage').hidden)return;
-  $('stage').hidden=!live;
+  $('stage').hidden=!live;document.body.classList.toggle('live',live);
   if(live){wake();poke()}else if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
 }
 function strip(){
@@ -262,6 +266,97 @@ const cv=$('cv'),g=cv.getContext('2d');
 const rnd=i=>{const x=Math.sin(i*127.1+311.7)*43758.5453;return x-Math.floor(x)};
 const tri=(v,m)=>{const p=((v%(2*m))+2*m)%(2*m);return p<m?p:2*m-p};
 const col=(h,l,a=1)=>`hsla(${h},95%,${l}%,${a})`;
+/* ---------- 동아리 전용 화면 (12초 반복) ---------- */
+const GLYPH='01{}<>/;=+*#$ABCDEF가나다라컴공';
+const ease=v=>1-Math.pow(1-clamp(v,0,1),3);
+function drawClub({t,list,gap,total,x0,myW,idx,h}){
+  const n=list.length;if(!n||idx<0)return;
+  const font=(s)=>g.font=`${s}px 'Black Han Sans',sans-serif`;
+  g.save();g.textAlign='center';g.textBaseline='middle';
+  // 1) 코드 비
+  g.font='44px monospace';
+  for(let c=Math.floor(x0/56);c*56<x0+myW+56;c++){
+    const head=((t*(350+rnd(c)*500)+rnd(c+7)*1600)%1600)-200;
+    for(let j=0;j<12;j++){
+      g.fillStyle=col(h+rnd(c+3)*40,j?55:88,(1-j/12)*.38);
+      g.fillText(GLYPH[Math.floor(rnd(c*31+j+Math.floor(t*8))*GLYPH.length)],c*56,head-j*52);
+    }
+  }
+  // 2) 가운데 화면 고르기: 화면이 많으면 가운데 1~3대에만 제목
+  const k=n<3?n:n%2===0?2:n>=5?3:1, first=Math.floor((n-k)/2);
+  const box=[];let x=0;for(const s of list){box.push([x,1000*s.ar]);x+=1000*s.ar+gap}
+  const zl=box[first][0],zr=box[first+k-1][0]+box[first+k-1][1],cx=(zl+zr)/2;
+  // 3) 양 끝에서 가운데로 모이는 회로선
+  const p=ease(t/2.6);
+  g.lineWidth=8;g.shadowBlur=30;
+  for(const [from,dir] of [[0,1],[total,-1]]){
+    const dist=Math.abs(cx-from)*p;
+    for(let i=0;i<6;i++){
+      const y=90+i*164,by=y+(i%2?46:-46),tip=from+dir*dist;
+      g.strokeStyle=g.shadowColor=col(h+i*14,62);g.globalAlpha=t<3?1:.3;
+      g.beginPath();g.moveTo(from,y);
+      for(let px=260,f=0;px<dist;px+=260,f^=1){g.lineTo(from+dir*(px-50),f?by:y);g.lineTo(from+dir*px,f?y:by)}
+      g.stroke();
+      const run=from+dir*(((t*900+i*340)%Math.max(1,dist)));
+      g.fillStyle='#fff';g.fillRect((t<3?tip:run)-14,(t<3?(Math.floor(dist/260)%2?by:y):y)-8,28,16);
+    }
+  }
+  g.globalAlpha=1;g.shadowBlur=0;
+  // 4) 충돌: 충격파와 섬광
+  if(t>2.6&&t<5){
+    const r=(t-2.6)*total*.55;
+    for(let i=0;i<3;i++){g.strokeStyle=col(h+i*40,70,Math.max(0,1-(t-2.6)/2.4));g.lineWidth=40-i*10;g.beginPath();g.arc(cx,500,Math.max(1,r-i*180),0,7);g.stroke()}
+  }
+  // 5) 제목: 암호가 풀리듯 한 글자씩
+  const NAME='컴퓨터공학반';
+  if(t>2.6){
+    g.fillStyle='#03030acc';g.fillRect(zl,120,zr-zl,760);
+    const per=NAME.length/k;
+    for(let i=0;i<NAME.length;i++){
+      const s=box[first+Math.floor(i/per)],j=i%per,lines=k===1?2:1,cols=per/lines;
+      const cw=s[1]/(cols+.35),size=Math.min(cw*.98,lines===2?270:460);
+      const px=s[0]+s[1]/2+(j%cols-(cols-1)/2)*cw, py=lines===2?285+Math.floor(j/cols)*size*1.05:450;
+      const done=t>3.2+i*.32;
+      const ch=done?NAME[i]:GLYPH[Math.floor(rnd(i*17+Math.floor(t*18))*GLYPH.length)];
+      const pop=done?1+.45*(1-ease((t-3.2-i*.32)/.4)):1;
+      const glitch=done&&rnd(Math.floor(t*9)+i*5)>.93;
+      font(size*pop);
+      if(glitch){g.fillStyle='#ff2d75';g.fillText(ch,px-16,py);g.fillStyle='#21e6ff';g.fillText(ch,px+16,py)}
+      g.shadowColor=col(h,60);g.shadowBlur=done?50+Math.sin(t*4+i)*25:0;
+      g.fillStyle=done?'#fff':col(h,65);g.fillText(ch,px,py+(glitch?rnd(i+t)*14-7:0));g.shadowBlur=0;
+    }
+    // 위아래 네온 테두리
+    const w=(zr-zl)*ease((t-2.8)/1.2);
+    g.fillStyle=col(h,65);g.fillRect(cx-w/2,120,w,10);g.fillRect(cx-w/2,870,w,10);
+  }
+  // 6) 소개 문구 타자 효과
+  if(t>5.4){
+    const lines=['> 컴퓨터공학반 동아리','> COMPUTER ENGINEERING CLUB'];
+    // 가운데가 2대면 글자가 테두리에 잘리지 않게 한 대에 한 줄씩
+    const put=(msg,at,start)=>{
+      const sx=box[at][0]+box[at][1]/2,w=box[at][1],shown=msg.slice(0,Math.max(0,Math.floor((t-start)*18)));
+      font(100);font(100*Math.min(1,w*.88/g.measureText(msg).width));
+      g.fillStyle='#03030a';g.fillRect(sx-w*.47,720,w*.94,130);
+      g.fillStyle=col(h+60,75);g.fillText(shown+(Math.floor(t*3)%2?'_':' '),sx,788);
+    };
+    if(k===2){put(lines[0],first,5.4);put(lines[1],first+1,6.6)}
+    else{const m=t<9?0:1;put(lines[m],first+Math.floor((k-1)/2),m?9:5.4)}
+  }
+  // 7) 양옆 화면: 동아리 키워드
+  const WORDS=['CODING','ARDUINO','AI','WEB','GAME','ROBOT'];
+  if(t>5&&(idx<first||idx>=first+k)){
+    const word=WORDS[(idx+Math.floor((t-5)/1.75))%WORDS.length],a=ease(((t-5)%1.75)/.35);
+    font(Math.min(260,myW/(word.length*.72)));
+    g.shadowColor=col(h+idx*50,60);g.shadowBlur=60;g.fillStyle=col(h+idx*50,75,a);
+    g.fillText(word,x0+myW/2,500+(1-a)*120);g.shadowBlur=0;
+  }
+  // 시작과 끝 페이드, 충돌 섬광
+  const dark=Math.max(1-t/.4,(t-11.5)/.5),flash=t>2.6&&t<3?1-(t-2.6)/.4:0;
+  if(dark>0){g.fillStyle=`rgba(3,3,10,${dark})`;g.fillRect(x0,0,myW,1000)}
+  if(flash){g.fillStyle=`rgba(255,255,255,${flash*.8})`;g.fillRect(x0,0,myW,1000)}
+  if(idx===n-1){g.font='28px system-ui';g.textAlign='right';g.fillStyle='#9a9ab0';g.fillText('By 신재원',x0+myW-30,965)}
+  g.restore();
+}
 function draw(){
   requestAnimationFrame(draw);
   if($('stage').hidden)return;
@@ -276,10 +371,12 @@ function draw(){
   g.setTransform(1,0,0,1,0,0);g.fillStyle='#03030a';g.fillRect(0,0,W,H);
   g.setTransform(H/1000,0,0,H/1000,-x0*H/1000,0);
   g.textAlign='left';g.textBaseline='middle';
-  const AUTO=['comet','snake','ripple','scan','beat','wave','star','ball','text'];
-  const mode=cfg.mode==='auto'?AUTO[Math.floor(Math.max(0,t)/10)%AUTO.length]:cfg.mode;
+  const AUTO=['club','comet','snake','ripple','scan','beat','wave','star','ball','text'];
+  const mode=cfg.mode==='auto'?AUTO[Math.floor(Math.max(0,t)/12)%AUTO.length]:cfg.mode;
   const dot=(x,y,r,c)=>{g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()};
-  if(mode==='comet'){
+  if(mode==='club'){
+    drawClub({t:((t%12)+12)%12,list,gap,total,x0,myW,idx,h});
+  }else if(mode==='comet'){
     const span=total+400,v=sp*260;
     for(let k=0;k<3;k++){
       const at=tt=>[tri(tt*v+k*span/1.5,span)-200,500+Math.sin(tt*1.7+k*2)*300];
