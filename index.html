@@ -29,6 +29,7 @@ input[type=range]{width:200px;accent-color:#6d5cff}
 #stage{position:fixed;inset:0;background:#000;z-index:5}
 canvas{width:100%;height:100%;display:block}
 #hud{position:absolute;left:12px;bottom:12px;background:#000c;border:1px solid #333;border-radius:12px;padding:10px 12px;font-size:13px}
+#tap{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:#000c;border:1px solid #444;border-radius:99px;padding:8px 16px;font-size:14px;pointer-events:none}
 #stage.quiet{cursor:none}
 #stage.quiet #hud{display:none}
 footer{margin-top:28px;text-align:center;color:#66667a;font-size:13px}
@@ -38,7 +39,7 @@ footer{margin-top:28px;text-align:center;color:#66667a;font-size:13px}
 <p class="sub" id="status">모든 노트북에 같은 방 번호를 넣고, 왼쪽부터 순서 번호를 넣어 주세요. 1번이 방을 열어요.</p>
 
 <h2>방에 들어가기</h2>
-<form class="row" id="join"><label>방 번호 <input type="number" id="roomNo" min="1" max="999999" required></label><label>내 순서 (왼쪽부터) <input type="number" id="pos" min="1" max="20" required></label><button>입장</button></form>
+<form class="row" id="join"><label>방 번호 <input type="number" id="roomNo" min="1" max="999999" required></label><label>내 순서 (왼쪽부터) <input type="number" id="pos" min="1" max="20" required></label><button>입장</button><button type="button" id="leave">나가기</button></form>
 <h2>연결된 화면</h2>
 <div id="strip"></div>
 <h2>보여줄 것</h2>
@@ -59,14 +60,14 @@ footer{margin-top:28px;text-align:center;color:#66667a;font-size:13px}
 <footer>By 신재원</footer>
 </main>
 
-<div id="stage" hidden><canvas id="cv"></canvas>
+<div id="stage" hidden><canvas id="cv"></canvas><div id="tap">화면을 클릭하면 전체화면</div>
 <div id="hud" class="row"><button id="fs">전체화면</button><button id="stop">설정으로</button><button id="minus">◀ 타이밍</button><button id="plus">타이밍 ▶</button><span id="info"></span></div>
 </div>
 
 <script>
 const $=id=>document.getElementById(id);
-const MODES=[['text','전광판'],['wave','네온 파도'],['star','별 질주'],['ball','튀는 공'],['media','사진·영상'],['test','번호 확인']];
-const DEF={rev:0,mode:'text',text:'★ WELCOME ★ 신재원의 비디오월',speed:4,hue:260,gap:40,live:false,t0:0};
+const MODES=[['text','전광판'],['auto','자동 순환'],['comet','혜성 릴레이'],['snake','네온 용'],['ripple','충격파'],['scan','레이저 스캔'],['beat','심장 박동'],['wave','네온 파도'],['star','별 질주'],['ball','튀는 공'],['media','사진·영상'],['test','번호 확인']];
+const DEF={rev:0,mode:'text',text:'★ WELCOME ★ 신재원의 비디오월',speed:4,hue:260,gap:40,live:false,liveAt:0,t0:0};
 let cfg={...DEF},list=[],offset=0,fine=0,bestRtt=1e9,joined=false,myPos=0,roomNo='';
 const ar=()=>Math.round(innerWidth/innerHeight*1000)/1000;
 const now=()=>Date.now()+offset+fine;
@@ -79,11 +80,13 @@ function clamp(v,a,b){return Math.min(b,Math.max(a,v))}
 const isHost=()=>myPos===1;
 function change(patch){
   const t0=('mode' in patch||'text' in patch||'speed' in patch)?Math.round(now()):cfg.t0;
+  if(patch.live)patch={...patch,liveAt:Math.round(now())};
   cfg={...cfg,...patch,t0};
   if(isHost())broadcast();else send(hostConn,{type:'change',patch:{...patch,t0}});
   apply();
 }
 function apply(){
+  if(joined)try{localStorage.setItem('wallCfg',JSON.stringify(cfg))}catch(e){}
   for(const k of ['text','speed','hue','gap'])if(document.activeElement!==$(k))$(k).value=cfg[k];
   [...$('modes').children].forEach(b=>b.classList.toggle('on',b.dataset.m===cfg.mode));
   $('mediaBox').hidden=cfg.mode!=='media';
@@ -105,7 +108,7 @@ function strip(){
 const say=t=>$('status').textContent=t;
 
 /* ---------- PeerJS 연결: 1번이 방장(별 모양 연결) ---------- */
-let peer=null,hostConn=null,lastHeard=0,shared=null;
+let peer=null,hostConn=null,lastHeard=0,lastTry=0,shared=null;
 const clients=new Map();   // 순서 번호 -> {conn,ar,seen}
 const hostId=()=>'sjw-videowall-'+roomNo;
 const send=(c,m)=>{if(c&&c.open)c.send(m)};
@@ -138,6 +141,7 @@ function join(){
         return;
       }
       const c=clients.get(pos);if(!c||c.conn!==conn)return;c.seen=Date.now();
+      if(m.type==='bye'){clients.delete(pos);broadcast();return}
       if(m.type==='ping')send(conn,{type:'pong',t0:m.t0,t1:Date.now()});
       else if(m.type==='ar'){c.ar=m.ar;broadcast()}
       else if(m.type==='change'){cfg={...cfg,...m.patch};broadcast();apply()}
@@ -148,6 +152,7 @@ function join(){
 }
 function connectHost(){
   if(!peer||peer.destroyed||!peer.open||isHost())return;
+  lastTry=Date.now();
   hostConn?.close();
   const c=hostConn=peer.connect(hostId(),{reliable:true});lastHeard=Date.now();
   c.on('open',()=>{lastHeard=Date.now();bestRtt=1e9;send(c,{type:'hello',pos:myPos,ar:ar(),id:peer.id});ping()});
@@ -156,7 +161,8 @@ function connectHost(){
     if(m.type==='state'){cfg=m.cfg;list=m.list;say(`방 ${roomNo} · ${list.length}대 연결됨`);apply()}
     else if(m.type==='pong'){const t=Date.now(),rtt=t-m.t0;if(rtt<bestRtt*1.3){bestRtt=Math.min(bestRtt,rtt);offset=m.t1-(m.t0+t)/2}}
     else if(m.type==='file')useFile(m);
-    else if(m.type==='taken'){peer.destroy();joined=false;say(`${myPos}번은 이미 다른 노트북이 쓰고 있어요. 순서 번호를 바꿔 다시 입장해 주세요.`)}
+    else if(m.type==='taken'){say(`${myPos}번은 이미 쓰는 중이에요. 자리가 비면 자동으로 들어가요. 번호가 겹치면 바꿔서 입장해 주세요.`);hostConn=null;lastTry=Date.now();c.close()}
+    else if(m.type==='bye'){hostConn=null;c.close();say('1번이 다시 들어오길 기다리는 중…')}
   });
   c.on('close',()=>{if(c===hostConn){hostConn=null;say('1번과 연결이 끊겼어요. 다시 연결하는 중…')}});
 }
@@ -164,12 +170,24 @@ const ping=()=>send(hostConn,{type:'ping',t0:Date.now()});
 setInterval(()=>{
   if(!joined||!peer||peer.destroyed)return;
   if(isHost()){let gone=false;for(const[k,c]of clients)if(Date.now()-c.seen>30000){c.conn.close();clients.delete(k);gone=true}if(gone)broadcast()}
-  else if(!hostConn||Date.now()-lastHeard>(hostConn.open?30000:8000))connectHost();
+  else if(!hostConn){if(Date.now()-lastTry>3000)connectHost()}
+  else if(Date.now()-lastHeard>(hostConn.open?30000:8000))connectHost();
   else ping();
 },1500);
+addEventListener('pagehide',()=>{
+  if(isHost())for(const c of clients.values())send(c.conn,{type:'bye'});else send(hostConn,{type:'bye'});
+  peer?.destroy();
+});
+addEventListener('pageshow',e=>{if(e.persisted&&joined)join()});
+$('leave').onclick=()=>{
+  for(const c of clients.values())send(c.conn,{type:'bye'});send(hostConn,{type:'bye'});
+  joined=false;setTimeout(()=>{peer?.destroy();peer=null},200);list=[];clients.clear();hostConn=null;strip();
+  try{localStorage.removeItem('wall')}catch(e){}
+  say('방에서 나왔어요. 다시 들어가려면 입장을 눌러 주세요.');
+};
 $('join').onsubmit=e=>{
   e.preventDefault();roomNo=String(+$('roomNo').value);myPos=+$('pos').value;joined=false;
-  try{sessionStorage.setItem('wall',JSON.stringify([roomNo,myPos]))}catch(_){}
+  try{localStorage.setItem('wall',JSON.stringify([roomNo,myPos]))}catch(_){}
   join();
 };
 
@@ -188,7 +206,12 @@ addEventListener('pointermove',poke);
 addEventListener('resize',()=>{if(!joined)return;isHost()?broadcast():send(hostConn,{type:'ar',ar:ar()})});
 function wake(){navigator.wakeLock?.request('screen').catch(()=>{})}
 let media=null;
-function useFile(m){
+function store(mode,fn){
+  try{const o=indexedDB.open('wall',1);o.onupgradeneeded=()=>o.result.createObjectStore('f');
+  o.onsuccess=()=>fn(o.result.transaction('f',mode).objectStore('f'))}catch(e){}
+}
+function useFile(m,keep=true){
+  if(keep)store('readwrite',st=>st.put(m,'last'));
   const u=URL.createObjectURL(new Blob([m.buf],{type:m.mime}));
   if(media?.src)URL.revokeObjectURL(media.src);
   if(m.mime.startsWith('video')){media=document.createElement('video');media.muted=true;media.loop=true;media.playsInline=true;media.src=u;media.play().catch(()=>{})}
@@ -210,6 +233,7 @@ const col=(h,l,a=1)=>`hsla(${h},95%,${l}%,${a})`;
 function draw(){
   requestAnimationFrame(draw);
   if($('stage').hidden)return;
+  $('tap').hidden=!!document.fullscreenElement;
   const dpr=devicePixelRatio||1,W=Math.round(innerWidth*dpr),H=Math.round(innerHeight*dpr);
   if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}
   const list=screens(),gap=+cfg.gap;let x=0,x0=0,idx=-1,myW=1000*innerWidth/innerHeight;
@@ -220,13 +244,55 @@ function draw(){
   g.setTransform(1,0,0,1,0,0);g.fillStyle='#03030a';g.fillRect(0,0,W,H);
   g.setTransform(H/1000,0,0,H/1000,-x0*H/1000,0);
   g.textAlign='left';g.textBaseline='middle';
-  if(cfg.mode==='text'){
+  const AUTO=['comet','snake','ripple','scan','beat','wave','star','ball','text'];
+  const mode=cfg.mode==='auto'?AUTO[Math.floor(Math.max(0,t)/10)%AUTO.length]:cfg.mode;
+  const dot=(x,y,r,c)=>{g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()};
+  if(mode==='comet'){
+    const span=total+400,v=sp*260;
+    for(let k=0;k<3;k++){
+      const at=tt=>[tri(tt*v+k*span/1.5,span)-200,500+Math.sin(tt*1.7+k*2)*300];
+      for(let j=45;j>=0;j--){const[px,py]=at(t-j*.012);dot(px,py,70*(1-j/50),col(h+k*90+j*2,j?60:92,j?.22:1))}
+    }
+    for(let i=1;i<list.length;i++){
+      const bx=list.slice(0,i).reduce((a,q)=>a+1000*q.ar+gap,0)-gap/2;
+      const d=Math.abs(tri(t*v,span)-200-bx);
+      if(d<260){g.strokeStyle=col(h,75,1-d/260);g.lineWidth=18;g.beginPath();g.arc(bx,500+Math.sin(t*1.7)*300,d+60,0,7);g.stroke()}
+    }
+  }else if(mode==='snake'){
+    const span=total+2400,head=(t*sp*170)%span;
+    for(let j=90;j>=0;j--){
+      const px=head-j*22,py=500+Math.sin(px/300)*260+Math.sin(px/90-t*6)*25;
+      dot(px,py,90-j*.8,col(h+j*3,j%2?48:62));
+      if(!j){dot(px+30,py-28,18,'#fff');dot(px+36,py-28,9,'#000');dot(px+30,py+28,18,'#fff');dot(px+36,py+28,9,'#000')}
+    }
+  }else if(mode==='ripple'){
+    const max=total/2+600,v=sp*220;
+    for(let k=0;k<8;k++){
+      const r=(t*v+k*max/8)%max;
+      g.strokeStyle=col(h+k*25,62,1-r/max);g.lineWidth=40;g.beginPath();g.arc(total/2,500,r,0,7);g.stroke();
+    }
+    dot(total/2,500,90+Math.sin(t*5)*20,col(h,80));
+  }else if(mode==='scan'){
+    const bx=tri(t*sp*240,total);
+    for(let gx=Math.floor(x0/125)*125;gx<x0+myW+125;gx+=125)for(let gy=62;gy<1000;gy+=125){
+      const d=Math.abs(gx-bx);dot(gx,gy,8+Math.max(0,1-d/500)*46,col(h+gy/8,58,d<500?1:.18));
+    }
+    g.fillStyle='#fff';g.shadowColor=col(h,60);g.shadowBlur=80;g.fillRect(bx-10,0,20,1000);g.shadowBlur=0;
+  }else if(mode==='beat'){
+    const span=total+1200,head=(t*sp*240)%span;
+    const wave=px=>{const u=((px%900)+900)%900;return 500+(u<300?0:u<350?-90*(u-300)/50:u<420?-90+480*(u-350)/70:u<500?390-750*(u-420)/80:u<560?-360+360*(u-500)/60:0)};
+    g.lineWidth=18;g.lineJoin='round';
+    for(let px=Math.max(x0-20,head-1100);px<Math.min(x0+myW+20,head);px+=8){
+      g.strokeStyle=col(h,65,Math.max(0,1-(head-px)/1100));g.beginPath();g.moveTo(px,wave(px));g.lineTo(px+8,wave(px+8));g.stroke();
+    }
+    dot(head,wave(head),32,'#fff');
+  }else if(mode==='text'){
     for(let i=0;i<60;i++){g.fillStyle=col(h+i*3,60,.25);const y=i%2?70:930;g.fillRect(((i*180+t*300)%(total+200))-100,y,90,10)}
     g.font="520px 'Black Han Sans',sans-serif";
     const str=cfg.text||' ',tw=g.measureText(str).width,period=Math.ceil((total+tw)/100)*100;
     const tx=total-((t*sp*180)%period);
     g.shadowColor=col(h,60);g.shadowBlur=60;g.fillStyle=col(h,82);g.fillText(str,tx,520);g.shadowBlur=0;
-  }else if(cfg.mode==='wave'){
+  }else if(mode==='wave'){
     g.globalCompositeOperation='lighter';g.lineWidth=14;
     for(let k=0;k<7;k++){
       g.strokeStyle=col(h+k*22,60,.8);g.beginPath();
@@ -237,13 +303,13 @@ function draw(){
       g.stroke();
     }
     g.globalCompositeOperation='source-over';
-  }else if(cfg.mode==='star'){
+  }else if(mode==='star'){
     const n=Math.round(total/6);
     for(let i=0;i<n;i++){
       const d=.2+rnd(i)*.8,span=total+600,px=span-((rnd(i+999)*span+t*sp*260*d)%span)-300;
       g.fillStyle=col(h+rnd(i+5)*60,60+d*35);g.fillRect(px,rnd(i+2000)*1000,d*d*sp*22+4,d*6);
     }
-  }else if(cfg.mode==='ball'){
+  }else if(mode==='ball'){
     for(let k=0;k<6;k++){
       for(let j=10;j>=0;j--){
         const tt=t-j*.025,r=70+rnd(k)*70,v=sp*(150+rnd(k+3)*150);
@@ -251,7 +317,7 @@ function draw(){
         g.fillStyle=col(h+k*55,62,j?.06:1);g.beginPath();g.arc(px,py,r,0,7);g.fill();
       }
     }
-  }else if(cfg.mode==='media'){
+  }else if(mode==='media'){
     const mw=media&&(media.videoWidth||media.naturalWidth),mh=media&&(media.videoHeight||media.naturalHeight);
     if(mw){
       if(media.duration){const want=((t%media.duration)+media.duration)%media.duration;
@@ -263,9 +329,23 @@ function draw(){
     g.strokeStyle=col(h,65);g.lineWidth=12;g.beginPath();g.moveTo(0,0);g.lineTo(total,1000);g.moveTo(0,1000);g.lineTo(total,0);g.stroke();
     g.fillStyle='#fff';g.textAlign='center';g.font="500px 'Black Han Sans',sans-serif";g.fillText(idx+1,x0+myW/2,520);
   }
+  const it=(now()-(cfg.liveAt||0))/1000;
+  if(it>=0&&it<4.5&&idx>=0){
+    g.globalAlpha=it<3.5?1:4.5-it;g.fillStyle='#03030a';g.fillRect(x0,0,myW,1000);
+    const bx=total*it/2.4;
+    g.strokeStyle=col(h,65);g.lineWidth=26;g.beginPath();g.moveTo(0,800);g.lineTo(Math.min(bx,total),800);g.stroke();
+    dot(Math.min(bx,total),800,48,'#fff');
+    g.textAlign='center';g.fillStyle='#fff';
+    if(bx>x0+myW/2){g.font="360px 'Black Han Sans',sans-serif";g.fillText(idx+1,x0+myW/2,420)}
+    if(it>2.6){g.font="110px 'Black Han Sans',sans-serif";g.fillText('하나로 연결됨',x0+myW/2,660)}
+    g.globalAlpha=1;
+  }
 }
-try{const q=new URLSearchParams(location.search),v=JSON.parse(sessionStorage.getItem('wall')||'[]');
-$('roomNo').value=q.get('room')||v[0]||'';$('pos').value=q.get('pos')||v[1]||''}catch(e){}
+try{const q=new URLSearchParams(location.search),v=JSON.parse(localStorage.getItem('wall')||'[]');
+$('roomNo').value=q.get('room')||v[0]||'';$('pos').value=q.get('pos')||v[1]||'';
+const c=JSON.parse(localStorage.getItem('wallCfg')||'null');if(c)cfg={...DEF,...c}}catch(e){}
+store('readonly',st=>{const r=st.get('last');r.onsuccess=()=>{if(r.result&&!media){shared=r.result;useFile(r.result,false)}}});
+if($('roomNo').value&&$('pos').value)$('join').requestSubmit();
 apply();draw();
 </script>
 </body></html>
