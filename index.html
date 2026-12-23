@@ -2,6 +2,7 @@
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>노트북 비디오월</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.18.1/mqtt.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -16,6 +17,7 @@ button.on{background:#6d5cff;border-color:#6d5cff}
 input[type=text],input[type=number]{font:inherit;color:inherit;background:#111118;border:1px solid #2c2c3a;border-radius:10px;padding:10px 12px}
 #text{width:100%}
 input[type=number]{width:80px}
+select{font:inherit;color:inherit;background:#111118;border:1px solid #2c2c3a;border-radius:10px;padding:10px}
 label{font-size:14px;color:#c6c6d6;display:flex;gap:10px;align-items:center}
 input[type=range]{width:200px;accent-color:#6d5cff}
 #strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px}
@@ -39,7 +41,7 @@ footer{margin-top:28px;text-align:center;color:#66667a;font-size:13px}
 <p class="sub" id="status">모든 노트북에 같은 방 번호를 넣고, 왼쪽부터 순서 번호를 넣어 주세요. 1번이 방을 열어요.</p>
 
 <h2>방에 들어가기</h2>
-<form class="row" id="join"><label>방 번호 <input type="number" id="roomNo" min="1" max="999999" required></label><label>내 순서 (왼쪽부터) <input type="number" id="pos" min="1" max="20" required></label><button>입장</button><button type="button" id="leave">나가기</button></form>
+<form class="row" id="join"><label>서버 <select id="server"><option value="peerjs">PeerJS (사진 전송 가능)</option><option value="emqx">예비 1 · EMQX</option><option value="hivemq">예비 2 · HiveMQ</option></select></label><label>방 번호 <input type="number" id="roomNo" min="1" max="999999" required></label><label>내 순서 (왼쪽부터) <input type="number" id="pos" min="1" max="20" required></label><button>입장</button><button type="button" id="leave">나가기</button></form>
 <h2>연결된 화면</h2>
 <div id="strip"></div>
 <h2>보여줄 것</h2>
@@ -117,18 +119,57 @@ function broadcast(){
   for(const c of clients.values())send(c.conn,{type:'state',cfg,list});
   strip();say(`방 ${roomNo} · ${list.length}대 연결됨`);
 }
+let wait=5000,timer=null;   // 재시도 간격: 5초 → 10초 → … → 최대 2분
+function later(fn){
+  if(timer)return;
+  timer=setTimeout(()=>{timer=null;fn()},wait+Math.random()*2000);
+  wait=Math.min(wait*2,120000);
+}
+const BROKERS={emqx:'wss://broker.emqx.io:8084/mqtt',hivemq:'wss://broker.hivemq.com:8884/mqtt'};
+function emitter(o){const h={};o.on=(n,f)=>(h[n]=h[n]||[]).push(f);o.emit=(n,a)=>(h[n]||[]).forEach(f=>f(a));return o}
+function mqttPeer(url,id){
+  id=id||'c-'+Math.random().toString(36).slice(2,10);
+  const P=emitter({id,open:false,destroyed:false}),conns=new Map(),topic=x=>'sjw-videowall-v1/'+x;
+  const cl=mqtt.connect(url,{reconnectPeriod:0,connectTimeout:8000});
+  const pub=(to,cid,t,d)=>{if(cl.connected)cl.publish(topic(to),JSON.stringify({from:id,cid,t,d}))};
+  const link=(to,cid)=>{
+    const c=emitter({open:false});conns.set(cid,c);
+    c.send=m=>{if(m.type==='file')return say('예비 서버에서는 파일을 보낼 수 없어요. 노트북마다 같은 파일을 골라 주세요.');pub(to,cid,'data',m)};
+    c.close=()=>{if(!conns.delete(cid))return;pub(to,cid,'close');c.open=false;c.emit('close')};
+    return c;
+  };
+  P.connect=to=>{const cid=id+'-'+Math.random().toString(36).slice(2,7),c=link(to,cid);pub(to,cid,'open');return c};
+  P.destroy=()=>{if(P.destroyed)return;P.destroyed=true;P.open=false;for(const c of [...conns.values()])c.close();cl.end();P.emit('close')};
+  cl.on('connect',()=>cl.subscribe(topic(id),e=>{if(!e&&!P.destroyed){P.open=true;P.emit('open',id)}}));
+  cl.on('message',(_,buf)=>{
+    let m;try{m=JSON.parse(buf)}catch(e){return}
+    let c=conns.get(m.cid);
+    if(m.t==='open'&&!c){c=link(m.from,m.cid);c.open=true;P.emit('connection',c);pub(m.from,m.cid,'ack')}
+    else if(!c)return;
+    else if(m.t==='ack'&&!c.open){c.open=true;c.emit('open')}
+    else if(m.t==='data'&&m.d)c.emit('data',m.d);
+    else if(m.t==='close'){conns.delete(m.cid);c.open=false;c.emit('close')}
+  });
+  cl.on('error',()=>{});
+  cl.on('close',()=>{if(P.destroyed)return;P.emit('error',{type:'network'});P.destroy()});
+  return P;
+}
 function join(){
-  peer?.destroy();clients.clear();hostConn=null;list=[];bestRtt=1e9;offset=0;
-  if(!window.Peer)return say('PeerJS를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.');
+  const old=peer;peer=null;old?.destroy();clients.clear();hostConn=null;list=[];bestRtt=1e9;offset=0;
+  const server=$('server').value;
+  if(server==='peerjs'?!window.Peer:!window.mqtt)return say('연결 도구를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.');
   say('연결하는 중…');
-  const p=peer=isHost()?new Peer(hostId()):new Peer();
-  p.on('open',()=>{if(p!==peer)return;joined=true;isHost()?broadcast():connectHost()});
-  p.on('disconnected',()=>setTimeout(()=>{if(p===peer&&!p.destroyed)p.reconnect()},2000));
+  let opened=false;
+  const p=peer=server==='peerjs'?(isHost()?new Peer(hostId()):new Peer()):mqttPeer(BROKERS[server],isHost()?hostId():null);
+  p.on('open',()=>{if(p!==peer)return;joined=true;opened=true;wait=5000;clearTimeout(timer);timer=null;if(!isHost())say(`방 ${roomNo}의 1번 노트북을 찾는 중…`);isHost()?broadcast():connectHost()});
+  p.on('disconnected',()=>{if(p!==peer||p.destroyed)return;if(opened)later(()=>{if(p===peer&&!p.destroyed)p.reconnect()});else later(join)});
+  p.on('close',()=>{if(p===peer)later(join)});
   p.on('error',e=>{
     if(p!==peer)return;
-    if(e.type==='unavailable-id'){say('이 방 번호의 1번이 이미 있어요. 잠시 후 다시 시도할게요…');setTimeout(()=>{if(p===peer)join()},4000)}
-    else if(e.type==='peer-unavailable'){say(`방 ${roomNo}의 1번 노트북을 기다리는 중…`);hostConn=null}
-    else{say('연결 오류('+e.type+'). 다시 시도할게요…');if(p.destroyed)setTimeout(()=>{if(p===peer)join()},4000)}
+    if(e.type==='peer-unavailable'){say(`방 ${roomNo}의 1번 노트북을 기다리는 중…`);hostConn=null;return}
+    const why=e.type==='unavailable-id'?'이 방 번호의 1번이 이미 있어요':'연결 오류('+e.type+'). 서버가 잠시 요청을 막았을 수 있어요';
+    say(`${why}. ${Math.round(wait/1000)}초 뒤 다시 시도해요. 새로고침은 하지 마세요.`);
+    if(e.type==='unavailable-id')later(join);
   });
   if(isHost())p.on('connection',conn=>{
     let pos=0;
@@ -171,13 +212,13 @@ setInterval(()=>{
   else ping();
 },1500);
 $('join').onsubmit=e=>{
-  e.preventDefault();roomNo=String(+$('roomNo').value);myPos=+$('pos').value;joined=false;
-  try{localStorage.setItem('wall',JSON.stringify([roomNo,myPos]))}catch(_){}
+  e.preventDefault();clearTimeout(timer);timer=null;roomNo=String(+$('roomNo').value);myPos=+$('pos').value;joined=false;
+  try{localStorage.setItem('wall',JSON.stringify([roomNo,myPos,$('server').value]))}catch(_){}
   join();
 };
 
 $('leave').onclick=()=>{
-  joined=false;peer?.destroy();peer=null;hostConn=null;list=[];clients.clear();strip();
+  clearTimeout(timer);timer=null;wait=5000;joined=false;const old=peer;peer=null;old?.destroy();hostConn=null;list=[];clients.clear();strip();
   try{localStorage.removeItem('wall')}catch(e){}
   say('방에서 나왔어요. 다시 들어가려면 입장을 눌러 주세요.');
 };
@@ -333,7 +374,7 @@ function draw(){
   }
 }
 try{const q=new URLSearchParams(location.search),v=JSON.parse(localStorage.getItem('wall')||'[]');
-$('roomNo').value=q.get('room')||v[0]||'';$('pos').value=q.get('pos')||v[1]||'';
+$('roomNo').value=q.get('room')||v[0]||'';$('pos').value=q.get('pos')||v[1]||'';$('server').value=q.get('server')||v[2]||'peerjs';
 const c=JSON.parse(localStorage.getItem('wallCfg')||'null');if(c)cfg={...DEF,...c}}catch(e){}
 store('readonly',st=>{const r=st.get('last');r.onsuccess=()=>{if(r.result&&!media){shared=r.result;useFile(r.result,false)}}});
 addEventListener('load',()=>setTimeout(()=>{if(!peer&&$('roomNo').value&&$('pos').value)$('join').requestSubmit()},500));
